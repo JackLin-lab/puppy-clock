@@ -30,6 +30,91 @@ jobs:
         run: |
           sed -i 's|<activity|<activity android:screenOrientation="portrait"|' android/app/src/main/AndroidManifest.xml
 
+      - name: Full screen, alarm permissions
+        run: |
+          cat > android/app/src/main/java/com/jacklinlab/puppyclock/MainActivity.java <<'JAVA'
+          package com.jacklinlab.puppyclock;
+
+          import android.os.Bundle;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  hideBars();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideBars();
+              }
+
+              private void hideBars() {
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  c.hide(WindowInsetsCompat.Type.systemBars());
+              }
+          }
+          JAVA
+          M=android/app/src/main/AndroidManifest.xml
+          for P in POST_NOTIFICATIONS USE_EXACT_ALARM SCHEDULE_EXACT_ALARM VIBRATE WAKE_LOCK; do
+            sed -i "s|</manifest>|    <uses-permission android:name=\"android.permission.$P\" />\n</manifest>|" $M
+          done
+          grep uses-permission $M
+
+      - name: Make notification sounds
+        run: |
+          which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python3 - <<'PY'
+          import math, os, re, array, base64, subprocess, wave
+          RATE = 22050
+          OUT = 'android/app/src/main/res/raw'
+          os.makedirs(OUT, exist_ok=True)
+          html = open('www/index.html', encoding='utf-8').read()
+          mp3 = base64.b64decode(re.search(r"BARK_URI='data:audio/mpeg;base64,([^']+)'", html).group(1))
+          bark = array.array('h', subprocess.run(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-f', 's16le', '-ac', '1',
+              '-ar', str(RATE), 'pipe:1'], input=mp3, capture_output=True, check=True).stdout)
+
+          def add(buf, at, f, length, kind):
+              start, n = int(at * RATE), int(length * RATE)
+              for i in range(min(n, len(buf) - start)):
+                  ph = (f * i / RATE) % 1
+                  w = math.sin(2 * math.pi * ph) if kind == 'sine' else (1 if ph < .5 else -1) if kind == 'square' else 2 * ph - 1
+                  buf[start + i] += .95 * w * min(1, i / (RATE * .01), (n - i) / (RATE * .02))
+
+          PATTERNS = {
+              'bell': ('sine', 1.1, [(880, .18, 0), (1100, .18, .22), (1320, .3, .45)]),
+              'beep': ('square', .7, [(1000, .07, 0), (1000, .07, .13)]),
+              'melody': ('sine', 2.0, [(f, .16, i * .16) for i, f in enumerate([523, 659, 784, 1047, 784, 659, 523])]),
+              'alert': ('saw', .55, [(1500, .1, 0), (800, .1, .14)]),
+              'gentle': ('sine', 1.8, [(440, .35, 0), (550, .35, .4), (660, .4, .8)]),
+          }
+          for name in ['bark'] + list(PATTERNS):
+              buf = [0.0] * (RATE * 28)
+              for k in range(3):                      # last 3 seconds
+                  add(buf, k, 2200, .3, 'square')
+              if name == 'bark':
+                  for k in range(27):
+                      start, gain = int((3 + k * .9) * RATE), 1.5 + 6.5 * min(k, 8) / 8
+                      for j in range(min(len(bark), len(buf) - start)):
+                          buf[start + j] += math.tanh(bark[j] / 32768 * gain)
+              else:
+                  kind, every, notes = PATTERNS[name]
+                  for k in range(int(25 / every)):
+                      for f, length, at in notes:
+                          add(buf, 3 + k * every + at, f, length, kind)
+              with wave.open(f'{OUT}/ring_{name}.wav', 'wb') as w:
+                  w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
+                  w.writeframes(array.array('h', [int(max(-1, min(1, x)) * 32767) for x in buf]).tobytes())
+              print('made', name)
+          PY
+
       - name: Sync web assets
         run: npx cap sync android
 
