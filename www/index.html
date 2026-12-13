@@ -603,7 +603,7 @@ function setCfg(c){
   cfg=c;hits={};finished=false;bump=null;
   saveCfg();
   if(c.mode==='cd')armNative();
-  if(ringing){ringing=false;$('alarm-audio').pause();$('stop').style.display='none'}
+  if(ringing){ringing=false;$('alarm-audio').pause();$('alarm-audio').removeAttribute('src');$('stop').style.display='none'}
   syncKeepAlive();
 }
 function saveCfg(){try{localStorage.setItem('puppyClockCfg',JSON.stringify(cfg))}catch(e){}}
@@ -691,49 +691,54 @@ db('readonly',s=>s.get('ring')).then(r=>{if(r){setCustom(r.blob,r.name)}}).catch
 const ringURL=id=>id==='custom'&&customURL?customURL:(!PATTERNS[id]?barkURL:toneURL(id));
 
 let ringing=false,stopAt=0;
-/* ---------- APK：交給 Android 系統排程的通知鈴聲 ---------- */
-const NATIVE=!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
-const LN=NATIVE?Capacitor.Plugins.LocalNotifications:null;
-const NID=1001;
+/* ---------- APK：Android 系統鬧鐘＋原生播放服務（不靠網頁發聲） ---------- */
+const PA=(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform())?Capacitor.Plugins.PuppyAlarm:null;
+const NATIVE=!!PA;
 let armed=false,armQueue=Promise.resolve();
 function cancelNative(){
-  armed=false;if(!LN)return;
-  armQueue=armQueue.then(()=>LN.cancel({notifications:[{id:NID}]})).catch(()=>{});
+  armed=false;if(!PA)return;
+  armQueue=armQueue.then(()=>PA.cancel()).catch(()=>{});
 }
-// 在結束前 3 秒發出一則通知，音檔內容為「嗶、嗶、嗶＋所選鈴聲」
+const toB64=blob=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(blob)});
 function armNative(){
-  if(!LN)return;
-  cancelNative();
+  if(!PA)return;
+  if(muted){cancelNative();return}
   armQueue=armQueue.then(async()=>{
-    const at=(cfg.end-3)*1000;
-    if(cfg.mode!=='cd'||cfg.rung||muted||at<Date.now()+1000)return;
-    let p=await LN.checkPermissions();
-    if(p.display!=='granted')p=await LN.requestPermissions();
-    if(p.display!=='granted'){setNote('請允許通知，關螢幕時才會響鈴',true);return}
-    const snd=PATTERNS[ring.sound]?ring.sound:ring.sound==='custom'?'bell':'bark';
-    const channelId='puppy_'+snd+'_v1';
-    await LN.createChannel({id:channelId,name:'倒數鈴聲 '+SOUNDS.find(x=>x[0]===snd)[2],importance:5,visibility:1,vibration:true,sound:'ring_'+snd+'.wav'});
-    await LN.schedule({notifications:[{id:NID,channelId,title:'⏰ 小狗時鐘：倒數結束',body:cfg.label||'時間到！',
-      schedule:{at:new Date(at),allowWhileIdle:true}}]});
+    if(cfg.mode!=='cd'||cfg.rung||cfg.end<=Date.now()/1000)return;
+    if(ring.sound==='custom'){
+      if(!customBlob){const r=await db('readonly',s=>s.get('ring'));if(r)setCustom(r.blob,r.name)}
+      if(customBlob)await PA.saveSound({data:await toB64(customBlob)});
+    }
+    await PA.schedule({end:String(Math.round(cfg.end*1000)),sound:ring.sound,seconds:Math.min(600,ring.dur)});
     armed=true;
-  }).catch(e=>setNote('系統鈴聲排程失敗：'+(e&&e.message||e),true));
+    const p=new Date((cfg.end+28800)*1000);
+    setNote('✅ 系統鬧鐘已設定：'+pad2(p.getUTCHours())+':'+pad2(p.getUTCMinutes())+':'+pad2(p.getUTCSeconds()),false);
+  }).catch(e=>{armed=false;setNote('系統鬧鐘設定失敗：'+(e&&e.message||e),true)});
 }
-const byNative=()=>armed&&document.hidden;     // 背景時由系統通知發聲，避免重複
+// 原生服務沒有在響時，才由網頁發聲（備援）
+function ringFallback(){
+  if(!PA){playAlarm();return}
+  PA.status().then(st=>{if(ringing&&!st.ringing&&!st.stopped)playAlarm()}).catch(playAlarm);
+}
+// 在通知列按了「停止」，畫面也回到目前時間
+function syncStopped(){
+  if(!PA||cfg.mode!=='cd'||Date.now()/1000<cfg.end-3)return;
+  PA.status().then(st=>{if(st.stopped&&cfg.mode==='cd')stopRing()}).catch(()=>{});
+}
+setInterval(syncStopped,1000);
 function playAlarm(){
   const a=$('alarm-audio');a.src=ringURL(ring.sound);a.muted=muted;
   a.play().catch(()=>{a.src=barkURL;a.play().catch(()=>{})});
 }
 function tick(){
   const now=Date.now()/1000;
-  // 畫面開著時改由程式本身發聲
-  if(armed&&!document.hidden&&cfg.end-now<=4.5)cancelNative();
   if(cfg.mode==='cd'&&!cfg.rung&&now>=cfg.end)startRing();
   if(ringing&&now>=stopAt)stopRing();
   syncLast3();
 }
 function syncLast3(){
   const a=$('cd-audio'),left=cfg.end-Date.now()/1000;
-  if(cfg.mode!=='cd'||cfg.rung||muted||byNative()||left>3||left<=.2){a.pause();return}
+  if(cfg.mode!=='cd'||cfg.rung||muted||armed||left>3||left<=.2){a.pause();return}
   if(!a.getAttribute('src'))a.src=last3URL();
   if(a.paused){a.currentTime=3-left;a.play().catch(()=>{})}
 }
@@ -748,7 +753,7 @@ function startRing(){
   cfg.rung=true;saveCfg();ringing=true;stopAt=Date.now()/1000+ring.dur;
   $('preview-audio').pause();$('cd-audio').pause();
   $('stop').style.display='block';
-  if(!byNative())playAlarm();
+  ringFallback();
   try{navigator.vibrate&&navigator.vibrate([250,120,250,120,400])}catch(e){}
   if('mediaSession'in navigator){
     navigator.mediaSession.metadata=new MediaMetadata({title:'時間到！',artist:'小狗跳跳時鐘'});
@@ -761,7 +766,7 @@ $('stop').onclick=()=>{cancelNative();stopRing()};
 setInterval(tick,250);
 ['keep-audio','cd-audio','alarm-audio'].forEach(id=>$(id).addEventListener('timeupdate',tick));
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&ringing&&$('alarm-audio').paused){cancelNative();playAlarm()}
+  if(!document.hidden)syncStopped();
   tick();syncKeepAlive();
 });
 
