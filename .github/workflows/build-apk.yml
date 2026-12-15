@@ -53,6 +53,8 @@ jobs:
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(AlarmPlugin.class);
                   super.onCreate(savedInstanceState);
+                  // 固定文字比例，不隨手機「字型大小」設定放大
+                  getBridge().getWebView().getSettings().setTextZoom(100);
                   hideBars();
                   if (Build.VERSION.SDK_INT >= 33
                           && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -100,16 +102,24 @@ jobs:
           @CapacitorPlugin(name = "PuppyAlarm")
           public class AlarmPlugin extends Plugin {
 
-              private PendingIntent alarmIntent(long end, String sound, int seconds) {
-                  Context ctx = getContext();
+              private static PendingIntent alarmIntent(Context ctx, long end, String sound, int seconds, int days) {
                   Intent i = new Intent(ctx, AlarmService.class);
                   i.putExtra("end", end);
                   i.putExtra("sound", sound);
                   i.putExtra("seconds", seconds);
+                  i.putExtra("days", days);
                   int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
                   return Build.VERSION.SDK_INT >= 26
                           ? PendingIntent.getForegroundService(ctx, 1, i, flags)
                           : PendingIntent.getService(ctx, 1, i, flags);
+              }
+
+              static void setAlarm(Context ctx, long end, String sound, int seconds, int days) {
+                  PendingIntent show = PendingIntent.getActivity(ctx, 2,
+                          new Intent(ctx, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                  long at = Math.max(System.currentTimeMillis(), end - 3000);
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), alarmIntent(ctx, end, sound, seconds, days));
               }
 
               private AlarmManager alarms() {
@@ -119,14 +129,9 @@ jobs:
               @PluginMethod
               public void schedule(PluginCall call) {
                   try {
-                      long end = Long.parseLong(call.getString("end"));
-                      String sound = call.getString("sound", "bark");
-                      int seconds = call.getInt("seconds", 600);
                       AlarmService.stoppedByUser = false;
-                      PendingIntent show = PendingIntent.getActivity(getContext(), 2,
-                              new Intent(getContext(), MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-                      long at = Math.max(System.currentTimeMillis(), end - 3000);
-                      alarms().setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), alarmIntent(end, sound, seconds));
+                      setAlarm(getContext(), Long.parseLong(call.getString("end")), call.getString("sound", "bark"),
+                              call.getInt("seconds", 600).intValue(), call.getInt("days", 0).intValue());
                       call.resolve();
                   } catch (Exception e) {
                       call.reject(String.valueOf(e.getMessage()));
@@ -135,7 +140,7 @@ jobs:
 
               @PluginMethod
               public void cancel(PluginCall call) {
-                  alarms().cancel(alarmIntent(0, "bark", 0));
+                  alarms().cancel(alarmIntent(getContext(), 0, "bark", 0, 0));
                   getContext().stopService(new Intent(getContext(), AlarmService.class));
                   call.resolve();
               }
@@ -211,6 +216,16 @@ jobs:
                   final String sound = intent.getStringExtra("sound");
                   int seconds = Math.min(600, Math.max(1, intent.getIntExtra("seconds", 600)));
                   long lead = Math.min(3000, Math.max(0, end - System.currentTimeMillis()));
+
+                  // 每週重複：響鈴時就排好下一次，不必開啟 App
+                  int days = intent.getIntExtra("days", 0);
+                  if ((days & 127) != 0) {
+                      long next = end;
+                      do {
+                          next += 86400000L;
+                      } while ((days & (1 << (int) (((next + 28800000L) / 86400000L + 4) % 7))) == 0);
+                      AlarmPlugin.setAlarm(this, next, sound, seconds, days);
+                  }
 
                   PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                   wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "puppy:alarm");
