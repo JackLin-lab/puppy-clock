@@ -178,6 +178,7 @@ const pad2=n=>(n<10?'0':'')+n;
    m = 整數秒（epoch 秒）。小狗在每個 m 的中間（m+0.5）躍過「m 對應的秒數字」。*/
 let cfg={mode:'clock',end:0,label:''};      // mode: clock / cd
 let staleWeekly=null;
+let viewClock=true;                             // 畫面目前顯示時鐘（倒數仍可在背景進行）
 try{
   const sv=JSON.parse(localStorage.getItem('puppyClockCfg')||'null');
   if(sv&&sv.days&&(sv.rung||Date.now()/1000>sv.end+600))sv.stale=true;
@@ -185,7 +186,7 @@ try{
   if(sv&&sv.stale)staleWeekly=sv;
 }catch(e){}
 function info(m){                              // 回傳該秒的資料；倒數結束後回 null
-  if(cfg.mode==='clock'){
+  if(cfg.mode==='clock'||viewClock){
     const p=new Date((m+28800)*1000);          // 台北時間 UTC+8
     const y=p.getUTCFullYear()-1911,mo=p.getUTCMonth()+1,d=p.getUTCDate(),h=p.getUTCHours(),mi=p.getUTCMinutes(),s=p.getUTCSeconds();
     return {sec:s,line1:y+'年'+mo+'月'+d+'日',line2:pad2(h)+':'+pad2(mi)+':'+pad2(s),block:pad2(h)+':'+pad2(mi)};
@@ -522,8 +523,8 @@ function drawTop(){
   const w1=ctx.measureText(l1).width;if(w1>W*0.82)fs1*=W*0.82/w1;
   outlineText(l1,W/2,H*0.155,fs1,'#fff','#2f6f3a');
   fitText(inf.line2,W/2,H*0.155+U*0.2,W*0.94,U*0.21,'#fff','#2f6f3a');
-  if(cfg.mode==='clock')outlineText(lunarOf(m),W/2,H*0.155+U*0.37,U*0.075,'#fff7c2','#2f6f3a');
-  if(cfg.mode==='cd'&&!finished)outlineText('倒數計時中',W/2,H*0.155+U*0.37,U*0.06,'#fff7c2','#2f6f3a');
+  if(cfg.mode==='clock'||viewClock)outlineText(lunarOf(m),W/2,H*0.155+U*0.37,U*0.075,'#fff7c2','#2f6f3a');
+  if(cfg.mode==='cd'&&!viewClock&&!finished)outlineText('倒數計時中',W/2,H*0.155+U*0.37,U*0.06,'#fff7c2','#2f6f3a');
   if(finished){
     const a=0.8+0.2*Math.sin(clock*6);ctx.globalAlpha=a;
     outlineText('🎉 時間到！',W/2,H*0.35,U*0.14,'#ffe14a','#b25a00');ctx.globalAlpha=1;
@@ -617,11 +618,19 @@ fill('tH',0,23,pad2,(tp.getUTCHours()+1)%24);fill('tMi',0,59,pad2,0);fill('tS',0
 fill('dH',0,99,null,0);fill('dMi',0,59,pad2,0);fill('dS',0,59,pad2,0);
 $('tY').onchange=$('tMo').onchange=fillDays;
 let selMode='clock';
+const cdTab=()=>cfg.kind||(cfg.days||String(cfg.label).startsWith('至')?'target':'dur');
+function updateOk(){
+  const running=cfg.mode==='cd';
+  $('ok').textContent=viewClock&&running?'取消倒數':'確定';
+  if(viewClock&&running)setNote('⏳ 倒數仍在進行中',false);
+}
 function showMode(m){
   selMode=m;
+  if(viewClock!==(m==='clock')){viewClock=m==='clock';hits={};bump=null}
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
   $('rowT').classList.toggle('show',m==='target');$('rowW').classList.toggle('show',m==='target');$('rowD').classList.toggle('show',m==='dur');
   setNote(m==='dur'?'選擇要倒數多久':'',false);
+  updateOk();
 }
 /* ---------- 星期（每週重複），與日期二選一 ---------- */
 const WD='日一二三四五六';
@@ -655,6 +664,7 @@ function setCfg(c){
   cfg=c;hits={};finished=false;bump=null;
   saveCfg();
   if(c.mode==='cd')armNative();
+  updateOk();
   if(ringing){ringing=false;$('alarm-audio').pause();$('alarm-audio').removeAttribute('src');$('stop').style.display='none'}
   syncKeepAlive();
 }
@@ -806,7 +816,9 @@ function syncKeepAlive(){
   }else a.pause();
 }
 function startRing(){
-  cfg.rung=true;saveCfg();ringing=true;stopAt=Date.now()/1000+ring.dur;
+  cfg.rung=true;saveCfg();ringing=true;
+  if(viewClock)showMode(cdTab());             // 時間到自動切回倒數畫面
+  stopAt=Date.now()/1000+ring.dur;
   $('preview-audio').pause();$('cd-audio').pause();
   $('stop').style.display='block';
   ringFallback();
@@ -870,6 +882,7 @@ syncKeepAlive();
 // APK 由 Android 控制全螢幕，不需要全螢幕鈕
 if(NATIVE){$('fs').style.display='none';$('ring').style.left='8px';fsOff=true}
 if(cfg.days){dayMask=cfg.days}
+if(cfg.mode==='cd')showMode(cdTab());       // 重新開啟時顯示進行中的倒數
 if(staleWeekly){dayMask=staleWeekly.days;setCfg(weeklyCfg(staleWeekly.days,staleWeekly.tod))}else armNative();
 paintDays();
 
