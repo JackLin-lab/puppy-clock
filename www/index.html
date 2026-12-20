@@ -19,8 +19,9 @@
   .rb{position:fixed;top:calc(env(safe-area-inset-top,0px) + 8px);width:38px;height:38px;border-radius:50%;border:none;
     background:rgba(255,255,255,.78);font-size:19px;line-height:38px;padding:0;z-index:20}
   #fs{left:8px}#snd{right:8px}#ring{left:54px}
-  #stop{position:fixed;left:50%;top:41%;transform:translateX(-50%);z-index:30;display:none;padding:16px 56px;border:none;
-    border-radius:40px;background:#fff;color:#c62828;font-size:22px;font-weight:900;box-shadow:0 5px 18px rgba(0,0,0,.3)}
+  #stopbar{position:fixed;left:50%;top:41%;transform:translateX(-50%);z-index:30;display:none;gap:12px;white-space:nowrap}
+  #stopbar button{padding:16px 34px;border:none;border-radius:40px;background:#fff;color:#c62828;font-size:22px;font-weight:900;box-shadow:0 5px 18px rgba(0,0,0,.3)}
+  #stopbar #restart{display:none;background:#c62828;color:#fff}
   #sp{position:fixed;inset:0;z-index:100;display:none;flex-direction:column;background:#f2f2f2;color:#212121}
   #sp.open{display:flex}
   #sp header{display:flex;align-items:center;gap:14px;padding:12px 16px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.09);font-size:18px;font-weight:800}
@@ -71,7 +72,7 @@
 <button id="fs" class="rb" aria-label="全螢幕">⛶</button>
 <button id="snd" class="rb" aria-label="聲音開關">🔊</button>
 <button id="ring" class="rb" aria-label="音樂及鈴聲選擇">🎵</button>
-<button id="stop">停止</button>
+<div id="stopbar"><button id="stop">停止</button><button id="restart">重新啟動</button></div>
 <div id="sp">
   <header><button id="spBack" aria-label="返回">←</button>選擇鈴聲</header>
   <div id="spBody">
@@ -665,7 +666,7 @@ function setCfg(c){
   saveCfg();
   if(c.mode==='cd')armNative();
   updateOk();
-  if(ringing){ringing=false;$('alarm-audio').pause();$('alarm-audio').removeAttribute('src');$('stop').style.display='none'}
+  if(ringing){ringing=false;$('alarm-audio').pause();$('alarm-audio').removeAttribute('src');$('stopbar').style.display='none'}
   syncKeepAlive();
 }
 function saveCfg(){try{localStorage.setItem('puppyClockCfg',JSON.stringify(cfg))}catch(e){}}
@@ -683,7 +684,7 @@ $('ok').addEventListener('click',()=>{
   }
   const dur=(+$('dH').value)*3600+(+$('dMi').value)*60+(+$('dS').value);
   if(dur<=0){setNote('請設定大於 0 的倒數時間',true);return}
-  setCfg({mode:'cd',end:Math.floor(now)+dur,label:'倒數 '+$('dH').value+' 時 '+$('dMi').value+' 分 '+$('dS').value+' 秒'});
+  setCfg({mode:'cd',end:Math.floor(now)+dur,label:'倒數 '+$('dH').value+' 時 '+$('dMi').value+' 分 '+$('dS').value+' 秒',dur:dur});
   setNote('倒數開始！',false);
 });
 showMode('clock');
@@ -775,7 +776,7 @@ function armNative(){
       if(!customBlob){const r=await db('readonly',s=>s.get('ring'));if(r)setCustom(r.blob,r.name)}
       if(customBlob)await PA.saveSound({data:await toB64(customBlob)});
     }
-    await PA.schedule({end:String(Math.round(cfg.end*1000)),sound:ring.sound,seconds:Math.min(600,ring.dur),days:cfg.days||0});
+    await PA.schedule({end:String(Math.round(cfg.end*1000)),sound:ring.sound,seconds:Math.min(600,ring.dur),days:cfg.days||0,dur:cfg.dur||0});
     armed=true;
     const p=new Date((cfg.end+28800)*1000);
     setNote('✅ 系統鬧鐘已設定：'+pad2(p.getUTCHours())+':'+pad2(p.getUTCMinutes())+':'+pad2(p.getUTCSeconds()),false);
@@ -789,7 +790,7 @@ function ringFallback(){
 // 在通知列按了「停止」，畫面也回到目前時間
 function syncStopped(){
   if(!PA||cfg.mode!=='cd'||Date.now()/1000<cfg.end-3)return;
-  PA.status().then(st=>{if(st.stopped&&cfg.mode==='cd')stopRing()}).catch(()=>{});
+  PA.status().then(st=>{if(cfg.mode!=='cd')return;if(st.restart&&+st.restart>0&&cfg.dur){restartRing(Math.round(+st.restart/1000));return}if(st.stopped)stopRing()}).catch(()=>{});
 }
 setInterval(syncStopped,1000);
 function playAlarm(){
@@ -820,7 +821,7 @@ function startRing(){
   if(viewClock)showMode(cdTab());             // 時間到自動切回倒數畫面
   stopAt=Date.now()/1000+ring.dur;
   $('preview-audio').pause();$('cd-audio').pause();
-  $('stop').style.display='block';
+  $('stopbar').style.display='flex';$('restart').style.display=cfg.dur&&!cfg.days?'block':'none';
   ringFallback();
   try{navigator.vibrate&&navigator.vibrate([250,120,250,120,400])}catch(e){}
   if('mediaSession'in navigator){
@@ -835,6 +836,15 @@ function stopRing(){
   setCfg({mode:'clock',end:0,label:''});showMode('clock');setNote('',false);
 }
 $('stop').onclick=()=>{cancelNative();stopRing()};
+// 重新啟動：用同樣的倒數時間從頭再倒數
+function restartRing(end){
+  const dur=cfg.dur,label=cfg.label;if(!dur)return;
+  if(PA)cancelNative();
+  showMode('dur');
+  setCfg({mode:'cd',end:end||Math.floor(Date.now()/1000)+dur,label:label,dur:dur});
+  setNote('已重新啟動！',false);
+}
+$('restart').onclick=()=>restartRing();
 setInterval(tick,250);
 ['keep-audio','cd-audio','alarm-audio'].forEach(id=>$(id).addEventListener('timeupdate',tick));
 document.addEventListener('visibilitychange',()=>{
