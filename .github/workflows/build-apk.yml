@@ -102,24 +102,25 @@ jobs:
           @CapacitorPlugin(name = "PuppyAlarm")
           public class AlarmPlugin extends Plugin {
 
-              private static PendingIntent alarmIntent(Context ctx, long end, String sound, int seconds, int days) {
-                  Intent i = new Intent(ctx, AlarmService.class);
+              private static PendingIntent alarmIntent(Context ctx, long end, String sound, int seconds, int days, int dur) {
+              Intent i = new Intent(ctx, AlarmService.class);
                   i.putExtra("end", end);
                   i.putExtra("sound", sound);
                   i.putExtra("seconds", seconds);
                   i.putExtra("days", days);
+                  i.putExtra("dur", dur);
                   int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
                   return Build.VERSION.SDK_INT >= 26
                           ? PendingIntent.getForegroundService(ctx, 1, i, flags)
                           : PendingIntent.getService(ctx, 1, i, flags);
               }
 
-              static void setAlarm(Context ctx, long end, String sound, int seconds, int days) {
+              static void setAlarm(Context ctx, long end, String sound, int seconds, int days, int dur) {
                   PendingIntent show = PendingIntent.getActivity(ctx, 2,
                           new Intent(ctx, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
                   long at = Math.max(System.currentTimeMillis(), end - 3000);
                   AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-                  am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), alarmIntent(ctx, end, sound, seconds, days));
+                  am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), alarmIntent(ctx, end, sound, seconds, days, dur));
               }
 
               private AlarmManager alarms() {
@@ -130,8 +131,9 @@ jobs:
               public void schedule(PluginCall call) {
                   try {
                       AlarmService.stoppedByUser = false;
+                      AlarmService.restartEnd = 0;
                       setAlarm(getContext(), Long.parseLong(call.getString("end")), call.getString("sound", "bark"),
-                              call.getInt("seconds", 600).intValue(), call.getInt("days", 0).intValue());
+                              call.getInt("seconds", 600).intValue(), call.getInt("days", 0).intValue(), call.getInt("dur", 0).intValue());
                       call.resolve();
                   } catch (Exception e) {
                       call.reject(String.valueOf(e.getMessage()));
@@ -140,7 +142,7 @@ jobs:
 
               @PluginMethod
               public void cancel(PluginCall call) {
-                  alarms().cancel(alarmIntent(getContext(), 0, "bark", 0, 0));
+                  alarms().cancel(alarmIntent(getContext(), 0, "bark", 0, 0, 0));
                   getContext().stopService(new Intent(getContext(), AlarmService.class));
                   call.resolve();
               }
@@ -163,6 +165,7 @@ jobs:
                   JSObject r = new JSObject();
                   r.put("ringing", AlarmService.ringing);
                   r.put("stopped", AlarmService.stoppedByUser);
+              r.put("restart", String.valueOf(AlarmService.restartEnd));
                   call.resolve(r);
               }
           }
@@ -191,8 +194,11 @@ jobs:
           public class AlarmService extends Service {
               static volatile boolean ringing = false;
               static volatile boolean stoppedByUser = false;
+              static volatile long restartEnd = 0;
               private static final String CHANNEL = "puppy_alarm";
               private final Handler handler = new Handler(Looper.getMainLooper());
+              private String curSound = "bark";
+              private int curSeconds = 600, curDur = 0;
               private MediaPlayer player;
               private PowerManager.WakeLock wake;
 
@@ -203,12 +209,29 @@ jobs:
 
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent == null || "stop".equals(intent.getAction())) {
+                  if (intent != null && "restart".equals(intent.getAction())) {
+                  int d = intent.getIntExtra("dur", 0);
+                  if (d > 0) {
+                      long ne = System.currentTimeMillis() + d * 1000L;
+                      restartEnd = ne;
+                      stoppedByUser = false;
+                      AlarmPlugin.setAlarm(this, ne, intent.getStringExtra("sound"),
+                              intent.getIntExtra("seconds", 600), 0, d);
+                  } else {
+                      stoppedByUser = true;
+                  }
+                  stopSelf();
+                  return START_NOT_STICKY;
+              }
+              if (intent == null || "stop".equals(intent.getAction())) {
                       stoppedByUser = true;
                       stopSelf();
                       return START_NOT_STICKY;
                   }
                   long end = intent.getLongExtra("end", 0);
+                  curSound = intent.getStringExtra("sound");
+                  curSeconds = intent.getIntExtra("seconds", 600);
+                  curDur = intent.getIntExtra("dur", 0);
                   release();
                   ringing = true;
                   showNotification(end);
@@ -224,7 +247,7 @@ jobs:
                       do {
                           next += 86400000L;
                       } while ((days & (1 << (int) (((next + 28800000L) / 86400000L + 4) % 7))) == 0);
-                      AlarmPlugin.setAlarm(this, next, sound, seconds, days);
+                      AlarmPlugin.setAlarm(this, next, sound, seconds, days, 0);
                   }
 
                   PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -289,8 +312,13 @@ jobs:
                           new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
                   PendingIntent stop = PendingIntent.getService(this, 4,
                           new Intent(this, AlarmService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-                  PendingIntent full = PendingIntent.getActivity(this, 5,
+                  PendingIntent restart = PendingIntent.getService(this, 6,
+                  new Intent(this, AlarmService.class).setAction("restart")
+                          .putExtra("dur", curDur).putExtra("sound", curSound).putExtra("seconds", curSeconds),
+                  PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+          PendingIntent full = PendingIntent.getActivity(this, 5,
                           new Intent(this, AlarmActivity.class).putExtra("end", end)
+                  .putExtra("dur", curDur).putExtra("sound", curSound).putExtra("seconds", curSeconds)
                                   .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                           PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                   Notification n = new NotificationCompat.Builder(this, CHANNEL)
@@ -303,6 +331,7 @@ jobs:
                           .setContentIntent(open)
                           .setFullScreenIntent(full, true)
                           .addAction(0, "停止", stop)
+                          .addAction(curDur > 0 ? 0 : 0, curDur > 0 ? "重新啟動" : "", curDur > 0 ? restart : null)
                           .setOngoing(true)
                           .build();
                   if (Build.VERSION.SDK_INT >= 29) {
@@ -350,6 +379,8 @@ jobs:
               private final Handler handler = new Handler(Looper.getMainLooper());
               private TextView title;
               private long end;
+              private int dur, seconds;
+              private String sound;
 
               private final Runnable update = new Runnable() {
                   @Override
@@ -376,8 +407,11 @@ jobs:
                   }
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   end = getIntent().getLongExtra("end", 0);
+          dur = getIntent().getIntExtra("dur", 0);
+          seconds = getIntent().getIntExtra("seconds", 600);
+          sound = getIntent().getStringExtra("sound");
 
-                  LinearLayout box = new LinearLayout(this);
+              LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
                   box.setGravity(Gravity.CENTER);
                   box.setBackgroundColor(Color.rgb(56, 169, 255));
@@ -389,19 +423,38 @@ jobs:
                   title.setGravity(Gravity.CENTER);
                   box.addView(title);
 
-                  Button stop = new Button(this);
+                  LinearLayout row = new LinearLayout(this);
+          row.setOrientation(LinearLayout.HORIZONTAL);
+          Button stop = new Button(this);
                   stop.setText("停止");
-                  stop.setTextSize(34);
+                  stop.setTextSize(26);
                   stop.setTextColor(Color.rgb(198, 40, 40));
                   stop.setBackgroundColor(Color.WHITE);
                   stop.setOnClickListener(v -> {
                       startService(new Intent(this, AlarmService.class).setAction("stop"));
                       finish();
                   });
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, 260);
-                  lp.topMargin = 140;
-                  box.addView(stop, lp);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 260, 1f);
+          row.addView(stop, lp);
+          if (dur > 0) {
+              Button re = new Button(this);
+              re.setText("重新啟動");
+              re.setTextSize(24);
+              re.setTextColor(Color.WHITE);
+              re.setBackgroundColor(Color.rgb(198, 40, 40));
+              re.setOnClickListener(v -> {
+                  startService(new Intent(this, AlarmService.class).setAction("restart")
+                          .putExtra("dur", dur).putExtra("sound", sound).putExtra("seconds", seconds));
+                  finish();
+              });
+              LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, 260, 1f);
+              lp2.leftMargin = 24;
+              row.addView(re, lp2);
+          }
+          LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+          rp.topMargin = 140;
+          box.addView(row, rp);
                   setContentView(box);
               }
 
