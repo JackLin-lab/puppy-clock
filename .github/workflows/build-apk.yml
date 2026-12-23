@@ -32,8 +32,8 @@ jobs:
 
       - name: Native alarm (full screen, service, permissions)
         run: |
-          cat > android/app/src/main/java/com/jacklinlab/puppyclock/MainActivity.java <<'JAVA'
-          package com.jacklinlab.puppyclock;
+          cat > android/app/src/main/java/com/jacklinlab/birdclock/MainActivity.java <<'JAVA'
+          package com.jacklinlab.birdclock;
 
           import android.Manifest;
           import android.app.NotificationManager;
@@ -82,8 +82,8 @@ jobs:
               }
           }
           JAVA
-          cat > android/app/src/main/java/com/jacklinlab/puppyclock/AlarmPlugin.java <<'JAVA'
-          package com.jacklinlab.puppyclock;
+          cat > android/app/src/main/java/com/jacklinlab/birdclock/AlarmPlugin.java <<'JAVA'
+          package com.jacklinlab.birdclock;
 
           import android.app.AlarmManager;
           import android.app.PendingIntent;
@@ -170,8 +170,8 @@ jobs:
               }
           }
           JAVA
-          cat > android/app/src/main/java/com/jacklinlab/puppyclock/AlarmService.java <<'JAVA'
-          package com.jacklinlab.puppyclock;
+          cat > android/app/src/main/java/com/jacklinlab/birdclock/AlarmService.java <<'JAVA'
+          package com.jacklinlab.birdclock;
 
           import android.app.Notification;
           import android.app.NotificationChannel;
@@ -323,7 +323,7 @@ jobs:
                           PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                   Notification n = new NotificationCompat.Builder(this, CHANNEL)
                           .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                          .setContentTitle("⏰ 小狗時鐘：倒數結束")
+                          .setContentTitle("⏰ 文鳥時鐘：倒數結束")
                           .setContentText("點「停止」關閉鈴聲")
                           .setCategory(NotificationCompat.CATEGORY_ALARM)
                           .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -358,8 +358,8 @@ jobs:
               }
           }
           JAVA
-          cat > android/app/src/main/java/com/jacklinlab/puppyclock/AlarmActivity.java <<'JAVA'
-          package com.jacklinlab.puppyclock;
+          cat > android/app/src/main/java/com/jacklinlab/birdclock/AlarmActivity.java <<'JAVA'
+          package com.jacklinlab.birdclock;
 
           import android.app.Activity;
           import android.content.Intent;
@@ -390,7 +390,7 @@ jobs:
                           return;
                       }
                       long left = end - System.currentTimeMillis();
-                      title.setText(left > 0 ? String.valueOf((left + 999) / 1000) : "🐶\n時間到！");
+                      title.setText(left > 0 ? String.valueOf((left + 999) / 1000) : "🐦\n時間到！");
                       handler.postDelayed(this, 200);
                   }
               };
@@ -530,7 +530,7 @@ jobs:
 
           buf = [0.0] * int(RATE * 8.1)
           for k in range(9):
-              start, gain = int(k * .9 * RATE), 1.5 + 6.5 * k / 8
+              start, gain = int(k * .9 * RATE), 1.0 + 1.0 * k / 8
               for j in range(min(len(bark), len(buf) - start)):
                   buf[start + j] += math.tanh(bark[j] / 32768 * gain)
           save('ring_bark', buf)
@@ -556,5 +556,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: puppy-clock-apk
+          name: bird-clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
